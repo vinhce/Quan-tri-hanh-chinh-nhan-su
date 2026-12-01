@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import {
   Activity,
   Building2,
@@ -15,6 +16,7 @@ import {
   Radio,
   RefreshCw,
   Save,
+  ScanFace,
   Server,
   Trash2,
   Wifi,
@@ -23,9 +25,13 @@ import {
 import { useApp } from '@/context/app-context';
 import { recordAuditLog } from '@/lib/audit-logger';
 import {
+  deleteFaceBiometricProfile,
   fetchSameWifiStatus,
+  FaceBiometricFlowError,
+  fetchFaceBiometricProfiles,
   syncWifiPolicyEverywhere,
 } from '@/lib/biometric-attendance';
+import { alertSwal, confirmSwal, escapeSwalHtml } from '@/lib/swal';
 import {
   fetchAdminMock,
   fetchPayrollMock,
@@ -33,14 +39,18 @@ import {
 } from '@/lib/mock-fetcher';
 import {
   getWifiAttendancePolicy,
+  getAllRuntimeEmployees,
   HRM_RUNTIME_EVENT,
 } from '@/lib/runtime-store';
 import type {
+  Employee,
+  FaceBiometricProfileDto,
   HostWifiHardwareInfo,
   SystemConfiguration,
   WifiAttendancePolicy,
   WifiVerificationResult,
 } from '@/mock/types';
+import type { FaceEnrolledMeta, FaceLivenessModalMode } from '@/components/modules/face-liveness-attendance-modal';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -54,14 +64,39 @@ import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 
+const FaceLivenessAttendanceModal = dynamic(
+  () =>
+    import('@/components/modules/face-liveness-attendance-modal').then(
+      (module) => module.FaceLivenessAttendanceModal
+    ),
+  { ssr: false }
+);
+
 function formatVnd(amount: number): string {
   return `${new Intl.NumberFormat('vi-VN').format(amount)} đ`;
 }
 
 export function AdminSettingsView() {
-  const { role, currentUserProfile, showToast } = useApp();
+  const {
+    role,
+    currentUserProfile,
+    actingEmployeeId,
+    setActingEmployeeId,
+    showToast,
+  } = useApp();
   const [config, setConfig] = useState<SystemConfiguration | null>(null);
   const [pitBrackets, setPitBrackets] = useState<PitTaxBracketItem[]>([]);
+  const [employees, setEmployees] = useState<Employee[]>([]);
+  const [faceProfiles, setFaceProfiles] = useState<FaceBiometricProfileDto[]>([]);
+  const [selectedEmployeeWifiStatus, setSelectedEmployeeWifiStatus] =
+    useState<WifiVerificationResult | null>(null);
+  const [isLoadingFaceProfile, setIsLoadingFaceProfile] = useState(false);
+  const [faceProfileError, setFaceProfileError] = useState<string | null>(null);
+  const [faceProfileRefresh, setFaceProfileRefresh] = useState(0);
+  const [faceModalMode, setFaceModalMode] =
+    useState<FaceLivenessModalMode | null>(null);
+  const [isDeletingFaceProfile, setIsDeletingFaceProfile] = useState(false);
+  const faceProfileRequestIdRef = useRef(0);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -127,10 +162,165 @@ export function AdminSettingsView() {
   useEffect(() => {
     void loadData();
     void probeServerNetwork(false);
-    const onSync = () => setWifiPolicy(getWifiAttendancePolicy());
+    const onSync = () => {
+      setWifiPolicy(getWifiAttendancePolicy());
+      setEmployees(getAllRuntimeEmployees());
+    };
+    onSync();
     window.addEventListener(HRM_RUNTIME_EVENT, onSync);
-    return () => window.removeEventListener(HRM_RUNTIME_EVENT, onSync);
+    window.addEventListener('storage', onSync);
+    return () => {
+      window.removeEventListener(HRM_RUNTIME_EVENT, onSync);
+      window.removeEventListener('storage', onSync);
+    };
   }, [loadData, probeServerNetwork]);
+
+  const activeEligibleEmployees = employees.filter(
+    (employee) =>
+      employee.employment_status !== 'RESIGNED' &&
+      employee.employment_status !== 'PENDING_ONBOARD'
+  );
+  const selectedEmployee =
+    activeEligibleEmployees.find(
+      (employee) =>
+        employee.id === actingEmployeeId ||
+        employee.employee_code === actingEmployeeId
+    ) ??
+    activeEligibleEmployees.find(
+      (employee) =>
+        employee.employee_code === currentUserProfile?.employee_code
+    ) ??
+    activeEligibleEmployees[0];
+  const selectedFaceProfile =
+    faceProfiles.find(
+      (profile) =>
+        profile.employee_id === selectedEmployee?.id ||
+        profile.employee_code === selectedEmployee?.employee_code
+    ) ?? null;
+
+  const loadSelectedEmployeeBiometrics = useCallback(async () => {
+    const employeeId = selectedEmployee?.id;
+    if (role !== 'SUPER_ADMIN' || !employeeId) {
+      setFaceProfiles([]);
+      setSelectedEmployeeWifiStatus(null);
+      setFaceProfileError(null);
+      setIsLoadingFaceProfile(false);
+      return;
+    }
+
+    const requestId = ++faceProfileRequestIdRef.current;
+    setIsLoadingFaceProfile(true);
+    setFaceProfileError(null);
+    setFaceProfiles([]);
+    setSelectedEmployeeWifiStatus(null);
+    try {
+      const networkStatus = await fetchSameWifiStatus({ employeeId });
+      const profiles =
+        networkStatus.faceProfiles ??
+        (await fetchFaceBiometricProfiles(employeeId));
+      if (requestId !== faceProfileRequestIdRef.current) return;
+      setFaceProfiles(profiles);
+      setSelectedEmployeeWifiStatus(networkStatus.wifi);
+    } catch (error) {
+      if (requestId !== faceProfileRequestIdRef.current) return;
+      setFaceProfileError(
+        error instanceof Error
+          ? error.message
+          : 'Không thể tải dữ liệu sinh trắc học của nhân sự.'
+      );
+    } finally {
+      if (requestId === faceProfileRequestIdRef.current) {
+        setIsLoadingFaceProfile(false);
+      }
+    }
+  }, [role, selectedEmployee?.id]);
+
+  useEffect(() => {
+    void loadSelectedEmployeeBiometrics();
+    return () => {
+      faceProfileRequestIdRef.current += 1;
+    };
+  }, [faceProfileRefresh, loadSelectedEmployeeBiometrics]);
+
+  const handleFaceEnrolled = (
+    profiles: FaceBiometricProfileDto[],
+    meta?: FaceEnrolledMeta
+  ) => {
+    if (profiles.length > 0) {
+      setFaceProfiles(profiles);
+    } else if (meta?.profile) {
+      setFaceProfiles((current) => [
+        meta.profile,
+        ...current.filter(
+          (profile) =>
+            profile.employee_id !== meta.profile.employee_id &&
+            profile.employee_code !== meta.profile.employee_code
+        ),
+      ]);
+    }
+    showToast(
+      'Đã lưu mẫu khuôn mặt',
+      meta?.profile.device_label ?? selectedEmployee?.full_name,
+      'success'
+    );
+  };
+
+  const handleFaceDeleted = (profiles: FaceBiometricProfileDto[]) => {
+    setFaceProfiles(profiles);
+    showToast(
+      'Đã xóa mẫu khuôn mặt',
+      selectedFaceProfile?.device_label,
+      'info'
+    );
+  };
+
+  const handleCloseFaceModal = () => {
+    setFaceModalMode(null);
+    setFaceProfileRefresh((current) => current + 1);
+  };
+
+  const handleDeleteFaceProfile = async () => {
+    if (
+      role !== 'SUPER_ADMIN' ||
+      !selectedEmployee ||
+      !selectedFaceProfile ||
+      isDeletingFaceProfile
+    ) {
+      return;
+    }
+
+    const confirmed = await confirmSwal({
+      title: 'Xóa mẫu khuôn mặt?',
+      html: `Bạn có chắc chắn muốn xóa mẫu khuôn mặt của <b>${escapeSwalHtml(selectedEmployee.full_name)}</b> (${escapeSwalHtml(selectedFaceProfile.device_label)})?`,
+      confirmText: 'Xóa mẫu',
+      cancelText: 'Hủy',
+      variant: 'danger',
+    });
+    if (!confirmed) return;
+
+    setIsDeletingFaceProfile(true);
+    try {
+      const result = await deleteFaceBiometricProfile({
+        employee: selectedEmployee,
+        role,
+        profileId: selectedFaceProfile.id,
+        employeeId: selectedEmployee.id,
+      });
+      setFaceProfiles(result.faceProfiles);
+      showToast('Đã xóa mẫu khuôn mặt', selectedFaceProfile.device_label, 'info');
+    } catch (error) {
+      await alertSwal({
+        title: 'Không thể xóa mẫu khuôn mặt',
+        text:
+          error instanceof FaceBiometricFlowError || error instanceof Error
+            ? error.message
+            : 'Vui lòng thử lại.',
+        icon: 'error',
+      });
+    } finally {
+      setIsDeletingFaceProfile(false);
+    }
+  };
 
   const handleSaveConfig = async () => {
     const minDays = Math.max(1, Number(config?.director_approval_min_days) || 3);
@@ -240,7 +430,6 @@ export function AdminSettingsView() {
   const updateConfig = (updater: (prev: SystemConfiguration) => SystemConfiguration) => {
     setConfig((prev) => (prev ? updater(prev) : prev));
   };
-
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -250,7 +439,7 @@ export function AdminSettingsView() {
             Cấu hình hệ thống & Tham số vận hành
           </h1>
           <p className="mt-1 text-sm text-[#415A54] dark:text-zinc-400">
-            Thiết lập giờ làm việc chuẩn, lịch nghỉ lễ và tỷ lệ trích đóng BHXH / Thuế TNCN.
+            Thiết lập giờ làm việc, lịch nghỉ lễ, chính sách WiFi và sinh trắc học, cùng tỷ lệ BHXH / Thuế TNCN.
           </p>
         </div>
         <Button onClick={handleSaveConfig} className="shrink-0">
@@ -469,6 +658,104 @@ export function AdminSettingsView() {
           </div>
         </CardHeader>
         <CardContent className="space-y-4 pt-5">
+          {role === 'SUPER_ADMIN' && activeEligibleEmployees.length > 0 && (
+            <div className="max-w-xl">
+              <label
+                htmlFor="attendance-admin-employee-select"
+                className="mb-1 block text-[11px] font-medium text-ink-muted"
+              >
+                Quản lý mẫu khuôn mặt nhân sự
+              </label>
+              <select
+                id="attendance-admin-employee-select"
+                value={selectedEmployee?.id ?? ''}
+                onChange={(event) => setActingEmployeeId(event.target.value)}
+                aria-label="Chọn nhân sự quản lý mẫu khuôn mặt"
+                className="min-h-[36px] w-full rounded-lg border border-[#C6D9D3] bg-white px-2.5 py-1.5 text-xs font-medium text-[#11221E] focus:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              >
+                {activeEligibleEmployees.map((employee) => (
+                  <option key={employee.id} value={employee.id}>
+                    {employee.employee_code} — {employee.full_name}
+                    {employee.employee_code === currentUserProfile?.employee_code
+                      ? ' (Tôi)'
+                      : ''}
+                  </option>
+                ))}
+              </select>
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                {isLoadingFaceProfile ? (
+                  <span className="text-xs text-[#5C7871] dark:text-zinc-400">
+                    Đang tải mẫu khuôn mặt...
+                  </span>
+                ) : selectedFaceProfile ? (
+                  <Badge variant="success" className="gap-1">
+                    <ScanFace className="h-3 w-3" />
+                    Đã thiết lập mẫu khuôn mặt
+                  </Badge>
+                ) : (
+                  <Badge variant="warning" className="gap-1">
+                    <ScanFace className="h-3 w-3" />
+                    Chưa có mẫu khuôn mặt
+                  </Badge>
+                )}
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={
+                      !selectedEmployee ||
+                      isLoadingFaceProfile ||
+                      Boolean(faceProfileError) ||
+                      isDeletingFaceProfile
+                    }
+                    onClick={() => setFaceModalMode('enroll')}
+                  >
+                    <ScanFace className="h-3.5 w-3.5" />
+                    {selectedFaceProfile ? 'Sửa mẫu' : 'Thiết lập mẫu'}
+                  </Button>
+                  {selectedFaceProfile && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={isDeletingFaceProfile || isLoadingFaceProfile}
+                      onClick={() => void handleDeleteFaceProfile()}
+                      className="border-rose-500/30 text-rose-700 hover:bg-rose-50 dark:border-rose-500/30 dark:text-rose-300 dark:hover:bg-rose-950/40"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      {isDeletingFaceProfile ? 'Đang xóa...' : 'Xóa mẫu'}
+                    </Button>
+                  )}
+                </div>
+              </div>
+              {faceProfileError && (
+                <div
+                  role="alert"
+                  className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-500/30 bg-rose-50/70 px-3 py-2 text-xs text-rose-900 dark:border-rose-500/25 dark:bg-rose-950/30 dark:text-rose-200"
+                >
+                  <span>{faceProfileError}</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setFaceProfileRefresh((current) => current + 1)}
+                  >
+                    Tải lại
+                  </Button>
+                </div>
+              )}
+              {selectedEmployeeWifiStatus && !selectedEmployeeWifiStatus.allowed && (
+                <p className="mt-2 text-xs text-amber-800 dark:text-amber-300">
+                  Thiết bị quản trị chưa đáp ứng chính sách WiFi để thiết lập mẫu.
+                </p>
+              )}
+              <p className="mt-1 text-xs text-[#5C7871] dark:text-zinc-400">
+                Chọn nhân sự để sửa hoặc xóa dữ liệu sinh trắc học trong phân hệ Chấm công.
+              </p>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div className="flex items-center justify-between gap-4 rounded-xl border border-[#C6D9D3] bg-[#F2F7F5] p-4 dark:border-zinc-800 dark:bg-zinc-900/50">
               <div>
@@ -1139,6 +1426,22 @@ export function AdminSettingsView() {
           </CardContent>
         </Card>
       </div>
+      {role === 'SUPER_ADMIN' && faceModalMode && selectedEmployee && (
+        <FaceLivenessAttendanceModal
+          open={true}
+          mode={faceModalMode}
+          employee={selectedEmployee}
+          role={role}
+          wifiStatus={selectedEmployeeWifiStatus}
+          existingProfile={selectedFaceProfile}
+          onEnrolled={handleFaceEnrolled}
+          onPunchVerified={async () => {
+            throw new Error('Không hỗ trợ chấm công từ màn hình cấu hình hệ thống.');
+          }}
+          onDeleted={handleFaceDeleted}
+          onClose={handleCloseFaceModal}
+        />
+      )}
     </div>
   );
 }

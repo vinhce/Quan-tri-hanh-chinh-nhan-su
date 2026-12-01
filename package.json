@@ -10,7 +10,7 @@
     "reset:demo": "node scripts/reset-demo-data.mjs",
     "ai:wake": "node scripts/wake-copilot-space.mjs",
     "dev": "node scripts/dev-all.mjs",
-    "dev:3005": "node scripts/reset-demo-data.mjs && next dev -p 3005",
+    "dev:3005": "next dev -p 3005",
     "dev:web": "node scripts/serve-web.mjs",
     "prebuild": "node scripts/export-mock-json.mjs",
     "build": "next build",

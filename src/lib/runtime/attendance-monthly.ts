@@ -199,9 +199,11 @@ export function recomputeMonthlyAttendance(
     runtimeMap.set(`${emp.employee_code}:${periodMonth}`, summary);
   }
 
-  writeStorageArray(
-    STORAGE_MONTHLY_ATTENDANCE_KEY,
-    Array.from(runtimeMap.values())
-  );
+  const nextList = Array.from(runtimeMap.values());
+  const prevList =
+    readStorageArray<MonthlyAttendanceSummary>(STORAGE_MONTHLY_ATTENDANCE_KEY) ?? [];
+  if (JSON.stringify(prevList) !== JSON.stringify(nextList)) {
+    writeStorageArray(STORAGE_MONTHLY_ATTENDANCE_KEY, nextList);
+  }
   return getMonthlyAttendances(periodMonth);
 }

@@ -185,12 +185,12 @@ export const NAV_ITEMS: NavItem[] = [
   },
   {
     id: "settings",
-    label: "Tham số & Chính sách",
+    label: "Cấu hình hệ thống",
     section: "Hệ thống",
     icon: Sliders,
     roles: ["SUPER_ADMIN", "HR_MANAGER"],
     deliverableStep: "Bước 4",
-    summary: "Cấu hình giờ chuẩn, trần đóng BHXH, biểu thuế lũy tiến và mô hình AI",
+    summary: "Cấu hình tham số vận hành, chính sách WiFi và sinh trắc học",
   },
   {
     id: "audit-logs",

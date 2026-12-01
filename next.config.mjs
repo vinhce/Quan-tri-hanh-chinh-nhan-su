@@ -1,11 +1,12 @@
 import path from 'path';
 
 /** @type {import('next').NextConfig} */
-const isProd = process.env.NODE_ENV === 'production';
 
 const nextConfig = {
   reactStrictMode: true,
-  ...(isProd ? { output: 'export' } : {}),
+  experimental: {
+    optimizePackageImports: ['lucide-react', 'recharts', 'clsx', 'tailwind-merge'],
+  },
   images: {
     unoptimized: true,
   },
@@ -29,7 +30,18 @@ const nextConfig = {
           '**/training_data/**',
           '**/data/**',
           '**/.data/**',
-          '**/services/periocular-onnx/.venv/**',
+          '**/services/**',
+          '**/.venv*/**',
+          '**/.agents/**',
+          '**/docs/**',
+          '**/dataset/**',
+          '**/scripts/**',
+          '**/web/**',
+          '**/db/**',
+          '**/public/models/**',
+          '**/public/mock/**',
+          '**/*.onnx',
+          '**/*.gguf',
           '**/scratch/**',
           '**/logs/**',
         ],

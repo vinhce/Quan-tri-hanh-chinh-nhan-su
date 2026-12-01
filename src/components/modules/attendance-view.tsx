@@ -377,6 +377,8 @@ export function AttendanceView() {
     role,
     currentUserEmail,
     currentUserProfile,
+    actingEmployeeId,
+    setActingEmployeeId,
     navigateWithIntent,
     uiState,
     setUiState,
@@ -542,11 +544,11 @@ export function AttendanceView() {
     );
   }, [employees]);
 
-  const [actingEmployeeId, setActingEmployeeId] = useState<string>('');
-
   useEffect(() => {
-    setActingEmployeeId(currentEmp?.id ?? '');
-  }, [currentEmp?.id, role, currentUserEmail, currentUserProfile?.employee_code]);
+    if (!actingEmployeeId) {
+      setActingEmployeeId(currentEmp?.id ?? '');
+    }
+  }, [actingEmployeeId, currentEmp?.id, setActingEmployeeId]);
 
   const activeEmployee = useMemo(() => {
     if (canSelectActingEmployee && actingEmployeeId) {
@@ -1974,31 +1976,6 @@ export function AttendanceView() {
                       · {activeEmployeeName || 'Chưa liên kết hồ sơ'}
                     </p>
                   </div>
-
-                  {role === 'SUPER_ADMIN' && activeEligibleEmployees.length > 0 && (
-                    <div>
-                      <label
-                        htmlFor="attendance-admin-employee-select"
-                        className="mb-1 block text-[11px] font-medium text-ink-muted"
-                      >
-                        Quản lý mẫu khuôn mặt nhân sự
-                      </label>
-                      <select
-                        id="attendance-admin-employee-select"
-                        value={activeEmployee?.id || actingEmployeeId}
-                        onChange={(e) => setActingEmployeeId(e.target.value)}
-                        aria-label="Chọn nhân sự quản lý mẫu khuôn mặt"
-                        className="min-h-[36px] w-full rounded-lg border border-[#C6D9D3] bg-white px-2.5 py-1.5 text-xs font-medium text-[#11221E] focus:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                      >
-                        {activeEligibleEmployees.map((emp) => (
-                          <option key={emp.id} value={emp.id}>
-                            {emp.employee_code} — {emp.full_name}
-                            {emp.id === currentEmp?.id ? ' (Tôi)' : ''}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
 
                   <div className="flex items-center justify-between gap-2 border-t border-[#D5E3DF]/80 pt-2.5 text-xs dark:border-zinc-800/80">
                     <span className="text-ink-secondary">Ca làm việc</span>

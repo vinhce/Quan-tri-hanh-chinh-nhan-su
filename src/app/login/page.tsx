@@ -37,17 +37,19 @@ import type {
 import { recordAuditLog } from "@/lib/audit-logger";
 import { fetchEmployeesMock } from "@/lib/mock-fetcher";
 import {
-  activateEmployeeAccountIfPreboardingVerified,
-  findSystemUserForLogin,
   generateNextEmployeeCode,
-  getPreboardingInvites,
-  getSystemUsers,
   mergeWithRuntimeCandidates,
   mergeWithRuntimeEmployees,
-  saveLeaveBalance,
   saveRuntimeEmployee,
+} from "@/lib/runtime/core-entities";
+import { saveLeaveBalance } from "@/lib/runtime/leave-requests";
+import { getPreboardingInvites } from "@/lib/runtime/onboarding-store";
+import {
+  activateEmployeeAccountIfPreboardingVerified,
+  findSystemUserForLogin,
+  getSystemUsers,
   saveSystemUser,
-} from "@/lib/runtime-store";
+} from "@/lib/runtime/users-auth";
 import { formatVND } from "@/lib/utils";
 
 type StoredUserWithPassword = SystemUserAccount & { password?: string };
@@ -80,28 +82,6 @@ async function verifyPasswordOfflineFallback(
   }
   const inputHash = await sha256Hex(inputPassword);
   return inputHash === DEFAULT_DEMO_PASSWORD_SHA256;
-}
-
-async function syncRuntimeKeysToServer(keys: string[]): Promise<void> {
-  if (typeof window === "undefined") return;
-  try {
-    await Promise.all(
-      keys.map(async (key) => {
-        const raw = window.localStorage.getItem(key);
-        if (!raw) return;
-        const items = JSON.parse(raw) as unknown;
-        if (!Array.isArray(items)) return;
-        await fetch("/api/hrm/sync", {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ key, items }),
-        });
-      })
-    );
-  } catch {
-    // Ignore sync errors in offline or static-export mode
-  }
 }
 
 interface DemoAccount {
@@ -497,13 +477,18 @@ function LoginForm() {
       detail: `Đăng nhập nhanh Demo với vai trò ${account.role}.`,
       status: "SUCCESS",
     });
-    setAuthenticatedUser(account.role, account.email, {
-      fullName: account.fullName,
-      department: account.department,
-      employee_code: account.empCode,
-      email: account.email,
-      title: account.roleTitle,
-    });
+    setAuthenticatedUser(
+      account.role,
+      account.email,
+      {
+        fullName: account.fullName,
+        department: account.department,
+        employee_code: account.empCode,
+        email: account.email,
+        title: account.roleTitle,
+      },
+      { skipServerDemoSync: true }
+    );
     setActiveNav("dashboard");
     showToast(
       `Đã đăng nhập nhanh (${account.roleTitle})`,
@@ -744,14 +729,19 @@ function LoginForm() {
       status: "SUCCESS",
     });
 
-    setAuthenticatedUser(nextRole, companyEmail, {
-      fullName,
-      employee_code: employeeCode,
-      email: companyEmail,
-      department,
-      department_id: departmentId,
-      title,
-    });
+    setAuthenticatedUser(
+      nextRole,
+      companyEmail,
+      {
+        fullName,
+        employee_code: employeeCode,
+        email: companyEmail,
+        department,
+        department_id: departmentId,
+        title,
+      },
+      { skipServerDemoSync: true }
+    );
     setActiveNav("dashboard");
     showToast(
       "Đã vào không gian làm việc Nhân viên",
@@ -1074,17 +1064,22 @@ function LoginForm() {
       status: "SUCCESS",
     });
 
-    setAuthenticatedUser(resolvedRole, resolvedLoginEmail, {
-      fullName: effectiveFullName,
-      department: effectiveDept,
-      department_id: authCheck.employee?.department_id,
-      employee_code: effectiveEmpCode,
-      email: resolvedLoginEmail,
-      title:
-        authCheck.employee?.position_name ||
-        authCheck.user?.position_name ||
-        matchedDemo.roleTitle,
-    });
+    setAuthenticatedUser(
+      resolvedRole,
+      resolvedLoginEmail,
+      {
+        fullName: effectiveFullName,
+        department: effectiveDept,
+        department_id: authCheck.employee?.department_id,
+        employee_code: effectiveEmpCode,
+        email: resolvedLoginEmail,
+        title:
+          authCheck.employee?.position_name ||
+          authCheck.user?.position_name ||
+          matchedDemo.roleTitle,
+      },
+      { skipServerDemoSync: true }
+    );
     setActiveNav("dashboard");
     showToast(
       `Đã đăng nhập với vai trò ${matchedDemo.roleTitle}`,
@@ -1253,12 +1248,6 @@ function LoginForm() {
         ...(storedHashedPassword ? { password: storedHashedPassword } : {}),
       };
       saveSystemUser(newUserAccount);
-
-      await syncRuntimeKeysToServer([
-        "hrm_runtime_employees_v1",
-        "hrm_runtime_users_v1",
-        "hrm_runtime_leave_balances_v1",
-      ]);
 
       const regSession = await registerServerHrmSession({
         email: normalizedRegEmail,

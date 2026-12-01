@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ClipboardList,
   Clock3,
+  Plus,
   Users,
 } from 'lucide-react';
 import { Badge, type BadgeVariant } from '@/components/ui/badge';
@@ -19,7 +20,16 @@ import {
   CardTitle,
 } from '@/components/ui/card';
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import {
   getWorkItemsForActor,
+  saveWorkItem,
   updateWorkItem,
 } from '@/lib/hrm/work-items-store';
 import type {
@@ -53,7 +63,7 @@ const STATUS_META: Record<
 const ROLE_CARD_DESC: Record<string, string> = {
   SUPER_ADMIN: 'Chọn nhân viên để tra cứu đầu việc (chỉ xem), theo dõi bàn giao & vận hành',
   DIRECTOR: 'Chọn nhân viên để theo dõi đầu việc (chỉ xem) & phê duyệt cấp Giám đốc',
-  HR_MANAGER: 'Chọn nhân viên để kiểm tra đầu việc, hồ sơ chờ duyệt & bàn giao nhân sự ra',
+  HR_MANAGER: 'Giao đầu việc, kiểm tra hồ sơ chờ duyệt & bàn giao nhân sự ra',
   DEPT_MANAGER: 'Chọn nhân sự trong phòng ban quản lý để theo dõi & nghiệm thu đầu việc',
   EMPLOYEE: 'Danh sách công việc đang chạy hôm nay của riêng bạn',
 };
@@ -74,6 +84,15 @@ export function TodayWorkCard({
     role === 'HR_MANAGER' ||
     role === 'DEPT_MANAGER';
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>('');
+  const [assignDialogOpen, setAssignDialogOpen] = useState(false);
+  const [assignmentTitle, setAssignmentTitle] = useState('');
+  const [assignmentEmployeeId, setAssignmentEmployeeId] = useState('');
+  const [assignmentDueDate, setAssignmentDueDate] = useState(() => {
+    const now = new Date();
+    now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
+    return now.toISOString().slice(0, 10);
+  });
+  const [assignmentError, setAssignmentError] = useState('');
 
   useEffect(() => {
     setSelectedEmployeeId('');
@@ -207,6 +226,35 @@ export function TodayWorkCard({
     });
   };
 
+  const handleCreateAssignment = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const title = assignmentTitle.trim();
+    const employee = employees.find((item) => item.id === assignmentEmployeeId);
+    if (!title || !employee || !assignmentDueDate) {
+      setAssignmentError('Vui lòng nhập tên đầu việc, nhân viên phụ trách và hạn hoàn thành.');
+      return;
+    }
+
+    saveWorkItem({
+      id: crypto.randomUUID(),
+      owner_employee_id: employee.id,
+      owner_employee_code: employee.employee_code,
+      department_id: employee.department_id,
+      title,
+      weight: 10,
+      due_date: assignmentDueDate,
+      status: 'TODO',
+      progress_percent: 0,
+      deliverable_url: '',
+      updated_at: new Date().toISOString(),
+    });
+    setSelectedEmployeeId(employee.id);
+    setAssignmentTitle('');
+    setAssignmentEmployeeId('');
+    setAssignmentError('');
+    setAssignDialogOpen(false);
+  };
+
   return (
     <Card className="w-[100%] border-[1px] border-[#C6D9D3] bg-[#FCFEFD] dark:border-zinc-800 dark:bg-zinc-900/70">
       <CardHeader className="flex flex-col gap-[0.75rem] border-b-[1px] border-[#E1ECE8] pb-[0.875rem] sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800">
@@ -231,6 +279,20 @@ export function TodayWorkCard({
             <Badge variant="warning" className="text-[0.75rem]">
               Vướng: {blockedCount}
             </Badge>
+          )}
+          {role === 'HR_MANAGER' && (
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                setAssignmentError('');
+                setAssignDialogOpen(true);
+              }}
+              className="text-[0.75rem]"
+            >
+              <Plus className="mr-1 h-3.5 w-3.5" />
+              Giao việc
+            </Button>
           )}
           {(role === 'DEPT_MANAGER' ||
             role === 'HR_MANAGER' ||
@@ -372,6 +434,88 @@ export function TodayWorkCard({
           </div>
         )}
       </CardContent>
+      <Dialog
+        open={assignDialogOpen}
+        onOpenChange={(open) => {
+          setAssignDialogOpen(open);
+          if (!open) setAssignmentError('');
+        }}
+      >
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Giao đầu việc cho nhân viên</DialogTitle>
+            <DialogDescription>
+              Tạo đầu việc mới; nhân viên được giao sẽ thấy việc này trong danh sách công việc.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleCreateAssignment} className="mt-4 space-y-4">
+            <div className="space-y-1.5">
+              <label htmlFor="today-work-assignment-title" className="text-sm font-medium">
+                Tên đầu việc
+              </label>
+              <input
+                id="today-work-assignment-title"
+                autoFocus
+                required
+                maxLength={160}
+                value={assignmentTitle}
+                onChange={(event) => setAssignmentTitle(event.target.value)}
+                className="min-h-10 w-full rounded-lg border border-[#C6D9D3] bg-white px-3 py-2 text-sm text-[#11221E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                placeholder="Ví dụ: Hoàn thiện hồ sơ nhân sự tháng này"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor="today-work-assignment-employee" className="text-sm font-medium">
+                Nhân viên phụ trách
+              </label>
+              <select
+                id="today-work-assignment-employee"
+                required
+                value={assignmentEmployeeId}
+                onChange={(event) => setAssignmentEmployeeId(event.target.value)}
+                className="min-h-10 w-full rounded-lg border border-[#C6D9D3] bg-white px-3 py-2 text-sm text-[#11221E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              >
+                <option value="">-- Chọn nhân viên --</option>
+                {employees.map((employee) => (
+                  <option key={employee.id} value={employee.id}>
+                    {employee.full_name} ({employee.employee_code})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor="today-work-assignment-due-date" className="text-sm font-medium">
+                Hạn hoàn thành
+              </label>
+              <input
+                id="today-work-assignment-due-date"
+                type="date"
+                required
+                value={assignmentDueDate}
+                onChange={(event) => setAssignmentDueDate(event.target.value)}
+                className="min-h-10 w-full rounded-lg border border-[#C6D9D3] bg-white px-3 py-2 text-sm text-[#11221E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              />
+            </div>
+            {assignmentError && (
+              <p role="alert" className="text-sm text-rose-700 dark:text-rose-300">
+                {assignmentError}
+              </p>
+            )}
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setAssignDialogOpen(false)}
+              >
+                Hủy
+              </Button>
+              <Button type="submit" variant="primary">
+                Giao việc
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </Card>
   );
 }

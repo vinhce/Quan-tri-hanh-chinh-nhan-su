@@ -208,6 +208,27 @@ function startNextDev() {
   });
 }
 
+function resetDemoData() {
+  if (
+    process.env.HRM_KEEP_RUNTIME_DATA === '1' ||
+    process.env.HRM_RESET_DEMO_DATA !== '1'
+  ) {
+    console.log(
+      '[HRM] Giữ nguyên dữ liệu runtime. Đặt HRM_RESET_DEMO_DATA=1 để chủ động đặt lại dữ liệu demo.'
+    );
+    return;
+  }
+
+  const dataDir = path.join(repoRoot, '.data');
+  const dataFile = path.join(dataDir, 'runtime-sync.json');
+  const bootEpoch = `boot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.writeFileSync(dataFile, `${JSON.stringify({ _bootEpoch: bootEpoch }, null, 2)}\n`, 'utf-8');
+
+  console.log(`[HRM] Đã đặt lại dữ liệu demo về trạng thái ban đầu (ứng viên chưa duyệt) [${bootEpoch}].`);
+}
+
 async function main() {
   const port = Number(process.env.PORT || 3000);
   if (await isPortListening(port)) {
@@ -221,8 +242,11 @@ async function main() {
   if (needsMockExport()) {
     runNodeScriptSync('scripts/export-mock-json.mjs');
   }
-  runNodeScriptSync('scripts/reset-demo-data.mjs');
-  launchBackgroundAiServices();
+  resetDemoData();
+  const aiTimer = setTimeout(() => {
+    launchBackgroundAiServices();
+  }, 2500);
+  aiTimer.unref?.();
   startNextDev();
 }
 

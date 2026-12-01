@@ -14,6 +14,10 @@ import {
   formatReviewCode,
 } from '@/lib/hrm/ids';
 import { can, type EntityPermissionContext, type HrmAction } from '@/lib/hrm/permissions';
+import {
+  isStrictSameOriginRequest,
+  verifySessionFromRequest,
+} from '@/lib/hrm/session-server';
 import type { Actor, RoleCode } from '@/lib/hrm/types';
 
 declare global {
@@ -188,20 +192,6 @@ function appendServerAuditLog(
     status: 'SUCCESS',
   };
   store['hrm_runtime_audit_logs'] = [entry, ...logs].slice(0, 200);
-}
-
-function parseActor(raw: unknown): Actor | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const obj = raw as Record<string, unknown>;
-  const role = String(obj.role || '').trim() as RoleCode;
-  if (!ALLOWED_ROLES.has(role)) return null;
-  return {
-    id: String(obj.id || `actor-${role}`),
-    name: String(obj.name || role),
-    role,
-    departmentId: obj.departmentId ? String(obj.departmentId) : undefined,
-    email: obj.email ? String(obj.email) : undefined,
-  };
 }
 
 function addDaysIso(dateStr: string, days: number): string {
@@ -517,10 +507,29 @@ export async function GET(req: Request) {
         );
       }
 
-      return NextResponse.json({
-        success: true,
-        data: matchedInvites[0] ?? matchedEmployees[0],
-      });
+      const scopedStores: Record<string, unknown> = Object.create(null);
+      for (const key of PREBOARDING_STORE_KEYS) {
+        scopedStores[key] = readStoreArray(stores, key).filter((item) =>
+          matchedInvites.includes(item)
+        );
+      }
+      for (const key of EMPLOYEE_STORE_KEYS) {
+        scopedStores[key] = readStoreArray(stores, key).filter((employee) =>
+          matchedEmployees.includes(employee)
+        );
+      }
+
+      return NextResponse.json(
+        { success: true, data: { stores: scopedStores } },
+        { headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+
+    if (!verifySessionFromRequest(req)) {
+      return NextResponse.json(
+        { success: false, error: 'Cần đăng nhập để truy cập dữ liệu nhân sự.' },
+        { status: 401, headers: { 'Cache-Control': 'no-store' } }
+      );
     }
 
     if (entity) {
@@ -541,18 +550,16 @@ export async function GET(req: Request) {
       config: HRM_CONFIG,
     });
   } catch {
-    // Static export (`output: 'export'`) prerender fallback when `req.url` is dynamic
-    return NextResponse.json({
-      success: true,
-      stores,
-      config: HRM_CONFIG,
-    });
+    return NextResponse.json(
+      { success: false, error: 'Không thể đọc dữ liệu vòng đời nhân sự.' },
+      { status: 500, headers: { 'Cache-Control': 'no-store' } }
+    );
   }
 }
 
 export async function POST(req: Request) {
   try {
-    if (!isAllowedPostOrigin(req)) {
+    if (!isStrictSameOriginRequest(req)) {
       return NextResponse.json(
         { success: false, error: 'Nguồn gửi yêu cầu (Origin) không được phép.' },
         { status: 403 }
@@ -561,28 +568,28 @@ export async function POST(req: Request) {
 
     const body = (await req.json()) as Record<string, unknown>;
     const action = String(body.action || 'sync').trim();
-    const actor = parseActor(body.actor);
-    const hasRawActor = body.actor !== undefined && body.actor !== null;
-    const hasRawActorRole = body.actorRole !== undefined && body.actorRole !== null;
-    const rawActorRole = hasRawActorRole ? String(body.actorRole).trim() : '';
-    const invalidActorInput =
-      (hasRawActor && !actor) ||
-      (hasRawActorRole && (!rawActorRole || !ALLOWED_ROLES.has(rawActorRole as RoleCode))) ||
-      Boolean(hasRawActor && hasRawActorRole && actor && actor.role !== rawActorRole);
-    const effectiveActor: Actor | null =
-      actor ??
-      (hasRawActorRole && ALLOWED_ROLES.has(rawActorRole as RoleCode)
-        ? {
-            id: `actor-${rawActorRole}`,
-            name: String(body.actorName || rawActorRole),
-            role: rawActorRole as RoleCode,
-          }
-        : null);
+    const session = verifySessionFromRequest(req);
+    if (action !== 'submit_preboarding_info' && !session) {
+      return NextResponse.json(
+        { success: false, error: 'Cần đăng nhập để thực hiện thao tác này.' },
+        { status: 401 }
+      );
+    }
+
+    const actor: Actor | null = session
+      ? {
+          id: session.employeeCode || session.email,
+          name: session.fullName,
+          role: session.role,
+          email: session.email,
+        }
+      : null;
+    const effectiveActor = actor;
     const permissionAction = body.permissionAction as HrmAction | undefined;
     const permissionContext = body.permissionContext as EntityPermissionContext | undefined;
 
     if (permissionAction) {
-      if (invalidActorInput || !effectiveActor || !can(effectiveActor, permissionAction, permissionContext)) {
+      if (!effectiveActor || !can(effectiveActor, permissionAction, permissionContext)) {
         return NextResponse.json(
           {
             success: false,
@@ -597,6 +604,17 @@ export async function POST(req: Request) {
 
     // 1. Generic store sync / upsert (compatible with /api/hrm/sync)
     if (action === 'sync' || action === 'upsert') {
+      if (
+        session?.role !== 'SUPER_ADMIN' &&
+        session?.role !== 'DIRECTOR' &&
+        session?.role !== 'HR_MANAGER'
+      ) {
+        return NextResponse.json(
+          { success: false, error: 'Bạn không có quyền đồng bộ dữ liệu nhân sự.' },
+          { status: 403 }
+        );
+      }
+
       const { key, items, item, fullSync } = body;
       if (fullSync !== undefined) {
         if (!isPlainObject(fullSync) || hasForbiddenPrototypeKey(fullSync)) {

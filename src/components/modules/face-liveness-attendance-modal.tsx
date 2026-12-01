@@ -2064,7 +2064,7 @@ export function FaceLivenessAttendanceModal({
             } else {
               msg =
                 err.code === 'FACE_MISMATCH'
-                  ? 'Từ chối xác thực: Khuôn mặt không khớp với hồ sơ nhân viên (đã thử 3/3 lần).'
+                  ? 'Từ chối xác thực sau 3 lần. Hãy lùi camera khoảng 40–60 cm, đặt trọn khuôn mặt vào giữa khung và thử lại. Nếu vẫn không khớp, hãy cập nhật mẫu khuôn mặt đã đăng ký.'
                   : 'Từ chối xác thực: Không đạt kiểm tra người thật sau 3/3 lần thử.';
             }
           } else {
@@ -2305,7 +2305,9 @@ export function FaceLivenessAttendanceModal({
   const resolvedPunchAction = 'Chấm công';
   const resolvedPunchLabel = punchActionLabel?.trim() || resolvedPunchAction;
   const modalTitle = isEnrollMode
-    ? 'Thiết lập Khuôn mặt'
+    ? effectiveExistingProfile
+      ? 'Cập nhật mẫu Khuôn mặt'
+      : 'Thiết lập Khuôn mặt'
     : 'Chấm công bằng Khuôn mặt';
   const showLiveVideo =
     cameraReady &&
@@ -2495,20 +2497,20 @@ export function FaceLivenessAttendanceModal({
             </div>
           ) : (
             <div className="space-y-2.5">
-              {/* Khung camera gọn aspect-[16/10] max-h-[220px] mobile / max-h-[250px] desktop — giữ sạch tự nhiên 100% */}
+              {/* Giữ đúng toàn bộ khung hình camera để người dùng căn khoảng cách chính xác. */}
               <div className="overflow-hidden rounded-xl border border-[#C6D9D3] bg-zinc-950 shadow-sm dark:border-zinc-800">
-                <div className="relative mx-auto aspect-[16/10] max-h-[220px] w-full max-w-[352px] sm:max-h-[250px] sm:max-w-[400px]">
+                <div className="relative mx-auto aspect-[4/3] max-h-[220px] w-full max-w-[352px] sm:max-h-[250px] sm:max-w-[400px]">
                   <video
                     ref={videoRef}
                     muted
                     playsInline
-                    className={`h-full w-full object-cover ${
+                    className={`h-full w-full object-contain ${
                       showLiveVideo ? 'block' : 'hidden'
                     }`}
                   />
                   <canvas
                     ref={canvasRef}
-                    className={`pointer-events-none absolute inset-0 h-full w-full object-cover ${
+                    className={`pointer-events-none absolute inset-0 h-full w-full object-contain ${
                       phase === 'scanning' || phase === 'submitting'
                         ? 'block'
                         : 'hidden'

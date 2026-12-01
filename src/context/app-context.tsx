@@ -1,11 +1,10 @@
 'use client';
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import {
-  HRM_RUNTIME_EVENT,
-  findSystemUserForLogin,
-  initRuntimeSync,
-} from '@/lib/runtime-store';
+import { usePathname } from 'next/navigation';
+import { HRM_RUNTIME_EVENT } from '@/lib/runtime/storage';
+import { findSystemUserForLogin } from '@/lib/runtime/users-auth';
+import { initRuntimeSync } from '@/lib/runtime/biometric-sync';
 import type { NaturalLanguageLeaveDraft } from '@/mock/types';
 
 export type RoleCode =
@@ -101,6 +100,8 @@ export interface AppContextValue {
   setRole: (r: RoleCode) => void;
   currentUserEmail: string | null;
   currentUserProfile: UserProfileOverride | null;
+  actingEmployeeId: string;
+  setActingEmployeeId: (employeeId: string) => void;
   isAuthenticated: boolean;
   setAuthenticatedUser: (
     r: RoleCode,
@@ -209,7 +210,8 @@ export interface ServerSessionActionResult {
 }
 
 async function postHrmSessionAction(
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  signal?: AbortSignal
 ): Promise<ServerSessionActionResult> {
   if (typeof window === 'undefined') {
     return { ok: false, status: 0, networkError: true };
@@ -220,6 +222,7 @@ async function postHrmSessionAction(
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      signal,
     });
     if (res.status === 404 || res.status === 405) {
       return { ok: false, status: res.status, networkError: true };
@@ -245,33 +248,117 @@ async function postHrmSessionAction(
   }
 }
 
+let lastSyncedSessionSignature: string | null = null;
+let inFlightSessionSignature: string | null = null;
+let inFlightSessionPromise: Promise<boolean> | null = null;
+let inFlightSessionController: AbortController | null = null;
+let sessionSyncGeneration = 0;
+
+function resetInFlightSessionSync(abortCurrent = true): void {
+  sessionSyncGeneration++;
+  if (abortCurrent) {
+    inFlightSessionController?.abort();
+  }
+  inFlightSessionController = null;
+  inFlightSessionSignature = null;
+  inFlightSessionPromise = null;
+}
+
+function buildSessionSignature(
+  role: RoleCode,
+  email?: string | null,
+  employeeId?: string | null
+): string {
+  const def = ROLE_DEFAULT_PROFILES[role];
+  const resolvedEmail = (email ?? def?.email ?? '').trim().toLowerCase();
+  const resolvedEmpId = (employeeId ?? def?.employee_code ?? '').trim().toLowerCase();
+  return `${role}|${resolvedEmail}|${resolvedEmpId}`;
+}
+
 export async function syncServerHrmSession(
-  roleOrInput: RoleCode | { role: RoleCode }
+  roleOrInput:
+    | RoleCode
+    | { role: RoleCode; email?: string | null; employeeId?: string | null }
 ): Promise<boolean> {
   const targetRole =
     typeof roleOrInput === 'string' ? roleOrInput : roleOrInput.role;
   if (typeof window === 'undefined') {
     return false;
   }
-  const result = await postHrmSessionAction({
-    mode: 'demo_switch',
-    role: targetRole,
-  });
-  if (result.ok) {
-    window.dispatchEvent(new Event(HRM_SESSION_SYNCED_EVENT));
+  const signature = buildSessionSignature(
+    targetRole,
+    typeof roleOrInput === 'string' ? undefined : roleOrInput.email,
+    typeof roleOrInput === 'string' ? undefined : roleOrInput.employeeId
+  );
+  if (lastSyncedSessionSignature === signature) {
+    return true;
   }
-  return result.ok;
+  if (inFlightSessionSignature === signature && inFlightSessionPromise) {
+    return inFlightSessionPromise;
+  }
+
+  resetInFlightSessionSync(true);
+  lastSyncedSessionSignature = null;
+
+  const generation = sessionSyncGeneration;
+  const controller = new AbortController();
+  inFlightSessionController = controller;
+  inFlightSessionSignature = signature;
+  inFlightSessionPromise = (async () => {
+    try {
+      const result = await postHrmSessionAction(
+        {
+          mode: 'demo_switch',
+          role: targetRole,
+        },
+        controller.signal
+      );
+      if (controller.signal.aborted || generation !== sessionSyncGeneration) {
+        return false;
+      }
+      if (result.ok) {
+        lastSyncedSessionSignature = signature;
+        window.dispatchEvent(new Event(HRM_SESSION_SYNCED_EVENT));
+      }
+      return result.ok;
+    } finally {
+      if (generation === sessionSyncGeneration) {
+        inFlightSessionController = null;
+        inFlightSessionSignature = null;
+        inFlightSessionPromise = null;
+      }
+    }
+  })();
+
+  return inFlightSessionPromise;
 }
 
 export async function loginServerHrmSession(params: {
   email: string;
   password: string;
 }): Promise<ServerSessionActionResult> {
-  return postHrmSessionAction({
+  const result = await postHrmSessionAction({
     mode: 'login',
     email: params.email.trim(),
     password: params.password,
   });
+  if (result.ok) {
+    resetInFlightSessionSync(true);
+    lastSyncedSessionSignature =
+      result.data?.role &&
+      isStandardDemoAccountIdentity(
+        result.data.role,
+        result.data.email,
+        result.data.employeeCode
+      )
+        ? buildSessionSignature(
+            result.data.role,
+            result.data.email,
+            result.data.employeeCode
+          )
+        : null;
+  }
+  return result;
 }
 
 export async function registerServerHrmSession(params: {
@@ -279,15 +366,34 @@ export async function registerServerHrmSession(params: {
   password: string;
   fullName: string;
 }): Promise<ServerSessionActionResult> {
-  return postHrmSessionAction({
+  const result = await postHrmSessionAction({
     mode: 'register',
     email: params.email.trim(),
     password: params.password,
     fullName: params.fullName.trim(),
   });
+  if (result.ok) {
+    resetInFlightSessionSync(true);
+    lastSyncedSessionSignature =
+      result.data?.role &&
+      isStandardDemoAccountIdentity(
+        result.data.role,
+        result.data.email,
+        result.data.employeeCode
+      )
+        ? buildSessionSignature(
+            result.data.role,
+            result.data.email,
+            result.data.employeeCode
+          )
+        : null;
+  }
+  return result;
 }
 
 export async function clearServerHrmSession(): Promise<void> {
+  resetInFlightSessionSync(true);
+  lastSyncedSessionSignature = null;
   if (typeof window === 'undefined') return;
   try {
     await fetch('/api/hrm/session', {
@@ -327,14 +433,20 @@ function isStandardDemoAccountIdentity(
 const AppContext = createContext<AppContextValue | undefined>(undefined);
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
   const [role, setRoleState] = useState<RoleCode>('EMPLOYEE');
   const [currentUserEmail, setCurrentUserEmail] = useState<string | null>(null);
   const [currentUserProfile, setCurrentUserProfile] = useState<UserProfileOverride | null>(null);
+  const [actingEmployeeId, setActingEmployeeId] = useState('');
   const [theme, setThemeState] = useState<'light' | 'dark'>('light');
   const [activeNav, setActiveNavState] = useState<string>('dashboard');
   const [navIntent, setNavIntent] = useState<NavIntent | null>(null);
   const [uiState, setUiState] = useState<UiState>('ready');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  useEffect(() => {
+    setActingEmployeeId('');
+  }, [role, currentUserEmail, currentUserProfile?.employee_code]);
 
   useEffect(() => {
     try {
@@ -404,7 +516,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 authCheck.user?.employee_code
             )
           ) {
-            void syncServerHrmSession(resolvedSavedRole);
+            void syncServerHrmSession({
+              role: resolvedSavedRole,
+              email: savedEmail,
+              employeeId:
+                parsedProfile?.employee_code ||
+                authCheck.employee?.employee_code ||
+                authCheck.user?.employee_code,
+            });
           }
         }
       } else {
@@ -429,13 +548,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // Ignore storage access errors in restricted environments
     }
+  }, []);
 
+  const shouldRunRuntimeSync =
+    Boolean(currentUserEmail) ||
+    (pathname
+      ? ['/app', '/careers', '/candidate', '/preboarding', '/eye-poc'].some(
+          (prefix) => pathname.startsWith(prefix)
+        )
+      : false);
+
+  useEffect(() => {
+    if (!shouldRunRuntimeSync) return;
     // Initialize cross-device realtime sync (PC <-> Phone DevTunnel)
     const cleanupSync = initRuntimeSync();
     return () => {
       cleanupSync();
     };
-  }, []);
+  }, [shouldRunRuntimeSync]);
 
   const setActiveNav = useCallback(
     (id: string) => {
@@ -524,7 +654,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // Ignore storage errors
     }
-    void syncServerHrmSession(nextRole);
+    void syncServerHrmSession({
+      role: nextRole,
+      email: defProfile.email,
+      employeeId: defProfile.employee_code,
+    });
   }, []);
 
   const setAuthenticatedUser = useCallback(
@@ -583,7 +717,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           sanitizedProfile?.employee_code
         )
       ) {
-        void syncServerHrmSession(nextRole);
+        void syncServerHrmSession({
+          role: nextRole,
+          email: normalizedEmail,
+          employeeId: sanitizedProfile?.employee_code,
+        });
+      } else {
+        resetInFlightSessionSync(true);
+        lastSyncedSessionSignature = isStandardDemoAccountIdentity(
+          nextRole,
+          normalizedEmail,
+          sanitizedProfile?.employee_code
+        )
+          ? buildSessionSignature(
+              nextRole,
+              normalizedEmail,
+              sanitizedProfile?.employee_code
+            )
+          : null;
       }
     },
     []
@@ -736,14 +887,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           title: emp.position_name,
           email: currentUserEmail,
         };
+        const prevDeptId = currentUserProfile?.department_id ?? '';
+        const nextDeptId = nextProfile.department_id ?? '';
         const changed =
           currentUserProfile?.fullName !== nextProfile.fullName ||
           currentUserProfile?.department !== nextProfile.department ||
-          currentUserProfile?.department_id !== nextProfile.department_id ||
+          prevDeptId !== nextDeptId ||
           currentUserProfile?.employee_code !== nextProfile.employee_code ||
           currentUserProfile?.title !== nextProfile.title;
         if (changed) {
-          shouldSyncServerSession = true;
+          if (currentUserProfile?.employee_code !== nextProfile.employee_code) {
+            shouldSyncServerSession = true;
+          }
           setCurrentUserProfile(nextProfile);
           try {
             window.localStorage.setItem(
@@ -765,7 +920,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           check.employee?.employee_code ?? currentUserProfile?.employee_code
         )
       ) {
-        void syncServerHrmSession(resolvedSyncedRole);
+        void syncServerHrmSession({
+          role: resolvedSyncedRole,
+          email: currentUserEmail,
+          employeeId:
+            check.employee?.employee_code ?? currentUserProfile?.employee_code,
+        });
       }
     };
 
@@ -784,6 +944,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setRole,
         currentUserEmail,
         currentUserProfile,
+        actingEmployeeId,
+        setActingEmployeeId,
         isAuthenticated: Boolean(currentUserEmail),
         setAuthenticatedUser,
         logout,

@@ -2,6 +2,10 @@ import { NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
 import type { RouterStateStore } from '@/lib/hrm/copilot-router';
+import {
+  isStrictSameOriginRequest,
+  verifySessionFromRequest,
+} from '@/lib/hrm/session-server';
 
 declare global {
   // eslint-disable-next-line no-var
@@ -12,6 +16,10 @@ declare global {
   var _hrmSyncStoreDiskSig: string | undefined;
   // eslint-disable-next-line no-var
   var _hrmSyncStoreBootEpoch: string | undefined;
+  // eslint-disable-next-line no-var
+  var _hrmSyncDiskSnapshot: Record<string, unknown> | undefined;
+  // eslint-disable-next-line no-var
+  var _hrmSyncDiskSnapshotSig: string | undefined;
   // eslint-disable-next-line no-var
   var _hrmCopilotRouterStore: RouterStateStore | undefined;
 }
@@ -70,7 +78,7 @@ function createBootEpoch(): string {
 function getDiskSignature(): string {
   try {
     const stat = fs.statSync(DATA_FILE);
-    return `${stat.mtimeMs}:${stat.size}`;
+    return `${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`;
   } catch {
     return 'MISSING';
   }
@@ -118,6 +126,8 @@ function getStore(): Record<string, unknown> {
         }
         globalThis._hrmSyncStore = createNullProtoStore(parsed);
         globalThis._hrmSyncStoreDiskSig = diskSig;
+        globalThis._hrmSyncDiskSnapshot = parsed as Record<string, unknown>;
+        globalThis._hrmSyncDiskSnapshotSig = diskSig;
         return globalThis._hrmSyncStore;
       }
     } catch {
@@ -150,13 +160,34 @@ function getBootEpoch(): string {
 
 function readDiskBiometricPreserveSnapshot(): Record<string, unknown> | null {
   try {
-    if (!fs.existsSync(DATA_FILE)) return null;
+    const diskSig = getDiskSignature();
+    if (diskSig === 'MISSING') {
+      globalThis._hrmSyncDiskSnapshot = undefined;
+      globalThis._hrmSyncDiskSnapshotSig = undefined;
+      return null;
+    }
+    if (globalThis._hrmSyncDiskSnapshot && globalThis._hrmSyncDiskSnapshotSig === diskSig) {
+      return globalThis._hrmSyncDiskSnapshot;
+    }
     const content = fs.readFileSync(DATA_FILE, 'utf-8');
     const parsed = JSON.parse(content) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    return parsed as Record<string, unknown>;
+    const record = parsed as Record<string, unknown>;
+    globalThis._hrmSyncDiskSnapshot = record;
+    globalThis._hrmSyncDiskSnapshotSig = diskSig;
+    return record;
   } catch {
     return null;
+  }
+}
+
+function areJsonEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    return false;
   }
 }
 
@@ -197,12 +228,17 @@ function persistStore(): void {
       }
     }
 
-    fs.writeFileSync(DATA_FILE, JSON.stringify(payload, null, 2), 'utf-8');
+    const tmpFile = `${DATA_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(payload), 'utf-8');
+    fs.renameSync(tmpFile, DATA_FILE);
     globalThis._hrmSyncStoreBootEpoch =
       typeof payload._bootEpoch === 'string'
         ? payload._bootEpoch
         : globalThis._hrmSyncStoreBootEpoch;
-    globalThis._hrmSyncStoreDiskSig = getDiskSignature();
+    const nextDiskSig = getDiskSignature();
+    globalThis._hrmSyncStoreDiskSig = nextDiskSig;
+    globalThis._hrmSyncDiskSnapshot = payload;
+    globalThis._hrmSyncDiskSnapshotSig = nextDiskSig;
   } catch {
     // ignore file write errors in restricted environments
   }
@@ -341,7 +377,14 @@ function mergeArrayById(
   return result;
 }
 
-export async function GET() {
+export async function GET(req: Request) {
+  if (!verifySessionFromRequest(req)) {
+    return NextResponse.json(
+      { ok: false, success: false, error: 'Cần đăng nhập để đồng bộ dữ liệu.' },
+      { status: 401, headers: { 'Cache-Control': 'no-store' } }
+    );
+  }
+
   const stores = getStore();
   const safeStores: Record<string, unknown> = Object.create(null);
   for (const [k, v] of Object.entries(stores)) {
@@ -359,6 +402,21 @@ export async function GET() {
 
 export async function POST(req: Request) {
   try {
+    if (!isStrictSameOriginRequest(req)) {
+      return NextResponse.json(
+        { ok: false, success: false, error: 'Nguồn gửi yêu cầu không hợp lệ.' },
+        { status: 403 }
+      );
+    }
+
+    const session = verifySessionFromRequest(req);
+    if (!session) {
+      return NextResponse.json(
+        { ok: false, success: false, error: 'Cần đăng nhập để đồng bộ dữ liệu.' },
+        { status: 401 }
+      );
+    }
+
     const contentLengthHeader = Number(req.headers.get('content-length') || '0');
     if (Number.isFinite(contentLengthHeader) && contentLengthHeader > MAX_SYNC_BODY_BYTES) {
       return NextResponse.json(
@@ -399,6 +457,18 @@ export async function POST(req: Request) {
     const store = getStore();
 
     if (allowReset) {
+      if (session.role !== 'SUPER_ADMIN') {
+        return NextResponse.json(
+          {
+            ok: false,
+            success: false,
+            code: 'FORBIDDEN_RESET',
+            error: 'Chỉ SUPER_ADMIN mới được đặt lại dữ liệu đồng bộ.',
+          },
+          { status: 403 }
+        );
+      }
+
       const preservedServerData: Record<string, unknown> = Object.create(null);
       const diskSnapshot = readDiskBiometricPreserveSnapshot();
       for (const serverKey of Array.from(SERVER_ONLY_KEYS)) {
@@ -438,6 +508,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ ok: true, success: true, bootEpoch: getBootEpoch() });
     }
 
+    let hasChanges = false;
     if (fullSync && typeof fullSync === 'object' && !Array.isArray(fullSync)) {
       for (const [syncKey, syncVal] of Object.entries(fullSync as Record<string, unknown>)) {
         if (
@@ -447,8 +518,13 @@ export async function POST(req: Request) {
         ) {
           continue;
         }
-        const prevArr = Array.isArray(store[syncKey]) ? (store[syncKey] as unknown[]) : [];
-        store[syncKey] = mergeArrayById(prevArr, syncVal, syncKey, allowRollback, allowReset);
+        const prevVal = store[syncKey];
+        const prevArr = Array.isArray(prevVal) ? (prevVal as unknown[]) : [];
+        const nextArr = mergeArrayById(prevArr, syncVal, syncKey, allowRollback, allowReset);
+        if (!areJsonEqual(prevVal, nextArr)) {
+          store[syncKey] = nextArr;
+          hasChanges = true;
+        }
       }
     } else if (typeof key === 'string' && SERVER_ONLY_KEYS.has(key)) {
       return NextResponse.json(
@@ -461,15 +537,24 @@ export async function POST(req: Request) {
         { status: 403 }
       );
     } else if (isAllowedSyncKey(key) && Array.isArray(items)) {
-      const prevArr = Array.isArray(store[key]) ? (store[key] as unknown[]) : [];
-      store[key] = mergeArrayById(prevArr, items, key, allowRollback, allowReset);
+      const prevVal = store[key];
+      const prevArr = Array.isArray(prevVal) ? (prevVal as unknown[]) : [];
+      const nextArr = mergeArrayById(prevArr, items, key, allowRollback, allowReset);
+      if (!areJsonEqual(prevVal, nextArr)) {
+        store[key] = nextArr;
+        hasChanges = true;
+      }
     } else if (
       key === 'hrm_sync_integration_check' &&
       items &&
       typeof items === 'object' &&
       !Array.isArray(items)
     ) {
-      store[key] = sanitizePlainRecord(items as Record<string, unknown>);
+      const nextVal = sanitizePlainRecord(items as Record<string, unknown>);
+      if (!areJsonEqual(store[key], nextVal)) {
+        store[key] = nextVal;
+        hasChanges = true;
+      }
     } else {
       return NextResponse.json(
         { ok: false, success: false, error: 'Lỗi đồng bộ dữ liệu nội bộ' },
@@ -477,7 +562,9 @@ export async function POST(req: Request) {
       );
     }
 
-    persistStore();
+    if (hasChanges) {
+      persistStore();
+    }
     return NextResponse.json({ ok: true, success: true, bootEpoch: getBootEpoch() });
   } catch {
     return NextResponse.json(

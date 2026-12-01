@@ -21,6 +21,6 @@
       "@/*": ["./src/*"]
     }
   },
-  "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
-  "exclude": ["node_modules"]
+  "include": ["next-env.d.ts", "tailwind.config.ts", "src/**/*.ts", "src/**/*.tsx", ".next/types/**/*.ts"],
+  "exclude": ["node_modules", "out", "services", "models", "training_data", "data", ".data", "public", "web", "docs", ".agents", "scripts", "logs", "scratch", "db", "prompt", ".next/cache", ".next/server", ".next/static"]
 }

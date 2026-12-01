@@ -244,6 +244,7 @@ export function resetAllDemoRuntimeData(): void {
       }
       fetch('/api/hrm/sync', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ fullSync: resetPayload, resetStore: true }),
       })
@@ -308,16 +309,68 @@ function mergeServerWithUnsyncedLocal(
   return unsyncedLocal.length > 0 ? [...unsyncedLocal, ...serverItems] : serverItems;
 }
 
+const RUNTIME_SYNC_FETCH_TIMEOUT_MS = 10_000;
+
+function createFetchTimeoutSignal(parentSignal: AbortSignal): {
+  signal: AbortSignal;
+  cleanup: () => void;
+} {
+  const reqController = new AbortController();
+  const onParentAbort = () => reqController.abort();
+  if (parentSignal.aborted) {
+    reqController.abort();
+  } else {
+    parentSignal.addEventListener('abort', onParentAbort, { once: true });
+  }
+  const timeoutId = setTimeout(
+    () => reqController.abort(),
+    RUNTIME_SYNC_FETCH_TIMEOUT_MS
+  );
+  return {
+    signal: reqController.signal,
+    cleanup: () => {
+      clearTimeout(timeoutId);
+      parentSignal.removeEventListener('abort', onParentAbort);
+    },
+  };
+}
+
 export function initRuntimeSync(): () => void {
   if (typeof window === 'undefined') return () => {};
 
   const ALL_SYNC_KEYS = ALL_RUNTIME_SYNC_KEYS;
+  let cancelled = false;
+  let inFlight = false;
+  const controller = new AbortController();
 
-  const doSync = async (): Promise<boolean> => {
+  type SyncPayload = {
+    bootEpoch?: string;
+    stores?: Record<string, unknown>;
+  };
+
+  type SyncResult = {
+    epochChanged: boolean;
+    serverData: SyncPayload | null;
+  };
+
+  const doSync = async (signal?: AbortSignal): Promise<SyncResult> => {
+    if (cancelled || inFlight) {
+      return { epochChanged: false, serverData: null };
+    }
+    inFlight = true;
+    const req = createFetchTimeoutSignal(signal ?? controller.signal);
     try {
-      const res = await fetch('/api/hrm/sync');
-      if (!res.ok) return false;
-      const data = await res.json();
+      const res = await fetch('/api/hrm/sync', {
+        credentials: 'same-origin',
+        signal: req.signal,
+      });
+      if (cancelled || !res.ok) {
+        return { epochChanged: false, serverData: null };
+      }
+      const data = (await res.json()) as SyncPayload;
+      if (cancelled) {
+        return { epochChanged: false, serverData: null };
+      }
       const serverStores =
         data?.stores && typeof data.stores === 'object'
           ? (data.stores as Record<string, unknown>)
@@ -358,7 +411,7 @@ export function initRuntimeSync(): () => void {
             }
             emitRuntimeUpdated();
             window.dispatchEvent(new CustomEvent('hrm-audit-updated'));
-            return true;
+            return { epochChanged: true, serverData: data };
           }
         }
       }
@@ -384,19 +437,35 @@ export function initRuntimeSync(): () => void {
           emitRuntimeUpdated();
         }
       }
-      return false;
+      return { epochChanged: false, serverData: data };
     } catch {
       // Ignore network errors
-      return false;
+      return { epochChanged: false, serverData: null };
+    } finally {
+      req.cleanup();
+      inFlight = false;
     }
   };
 
   // 1. Helper: push local items to server only when bootEpoch matches
-  const pushIfServerEmpty = async () => {
+  const pushIfServerEmpty = async (initialServerData?: SyncPayload | null) => {
+    if (cancelled) return;
     try {
-      const res = await fetch('/api/hrm/sync');
-      if (!res.ok) return;
-      const data = await res.json();
+      let data = initialServerData;
+      if (!data) {
+        const getReq = createFetchTimeoutSignal(controller.signal);
+        try {
+          const res = await fetch('/api/hrm/sync', {
+            credentials: 'same-origin',
+            signal: getReq.signal,
+          });
+          if (cancelled || !res.ok) return;
+          data = (await res.json()) as SyncPayload;
+        } finally {
+          getReq.cleanup();
+        }
+      }
+      if (cancelled) return;
       if (
         typeof data?.bootEpoch === 'string' &&
         data.bootEpoch.length > 0 &&
@@ -407,22 +476,26 @@ export function initRuntimeSync(): () => void {
       const serverStores = data?.stores || {};
       const pushPayload: Record<string, unknown> = {};
       for (const k of ALL_SYNC_KEYS) {
-        if (!serverStores[k] || (Array.isArray(serverStores[k]) && serverStores[k].length === 0)) {
+        if (!serverStores[k] || (Array.isArray(serverStores[k]) && (serverStores[k] as unknown[]).length === 0)) {
           const localVal = readStorageArray(k);
           if (localVal && localVal.length > 0) {
             pushPayload[k] = localVal;
           }
         }
       }
-      if (Object.keys(pushPayload).length > 0) {
+      if (Object.keys(pushPayload).length > 0 && !cancelled) {
+        const postReq = createFetchTimeoutSignal(controller.signal);
         fetch('/api/hrm/sync', {
           method: 'POST',
+          credentials: 'same-origin',
+          signal: postReq.signal,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ fullSync: pushPayload }),
         })
           .then((postRes) => (postRes.ok ? postRes.json() : null))
           .then((postData) => {
             if (
+              !cancelled &&
               postData &&
               typeof postData.bootEpoch === 'string' &&
               postData.bootEpoch.length > 0
@@ -434,7 +507,10 @@ export function initRuntimeSync(): () => void {
               }
             }
           })
-          .catch(() => {});
+          .catch(() => {})
+          .finally(() => {
+            postReq.cleanup();
+          });
       }
     } catch {
       // Ignore errors
@@ -442,21 +518,33 @@ export function initRuntimeSync(): () => void {
   };
 
   // 2. Initial pull sequentially before deciding whether to push local store
-  void doSync().then((epochChanged) => {
-    if (!epochChanged) {
-      void pushIfServerEmpty();
+  void doSync(controller.signal).then(({ epochChanged, serverData }) => {
+    if (!cancelled && !epochChanged && serverData) {
+      void pushIfServerEmpty(serverData);
     }
   });
 
-  // 3. Periodic polling every 3s + sync on focus/visibilitychange
-  const timer = setInterval(doSync, 3000);
-  const handleFocus = () => doSync();
+  // 3. Periodic polling every 15s + sync on focus/visibilitychange
+  const timer = setInterval(() => {
+    if (cancelled || document.hidden || inFlight) return;
+    void doSync(controller.signal);
+  }, 15000);
+  const handleFocus = () => {
+    if (cancelled || document.hidden || inFlight) return;
+    void doSync(controller.signal);
+  };
+  const handleVisibilityChange = () => {
+    if (cancelled || document.visibilityState !== 'visible' || inFlight) return;
+    void doSync(controller.signal);
+  };
   window.addEventListener('focus', handleFocus);
-  document.addEventListener('visibilitychange', handleFocus);
+  document.addEventListener('visibilitychange', handleVisibilityChange);
 
   return () => {
+    cancelled = true;
+    controller.abort();
     clearInterval(timer);
     window.removeEventListener('focus', handleFocus);
-    document.removeEventListener('visibilitychange', handleFocus);
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
   };
 }

@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import dynamic from 'next/dynamic';
 import {
   AlertTriangle,
   ArrowRight,
@@ -30,6 +31,9 @@ import {
   convertProbationToOfficial,
   getAllRuntimeEmployees,
   getCareerHistories,
+  getDailyAttendances,
+  getMonthlyAttendances,
+  getOnboardingRecords,
   getPerformanceReviews,
   getRuntimeDepartments,
   HRM_RUNTIME_EVENT,
@@ -38,19 +42,24 @@ import {
   pushNotification,
   savePerformanceReview,
 } from '@/lib/runtime-store';
+import { getWorkItems } from '@/lib/hrm/work-items-store';
 import { alertSwal, confirmSwal, promptTextSwal } from '@/lib/swal';
 import { MOCK_POSITIONS } from '@/mock/employees';
 import type {
   BurnoutTurnoverAlert,
   CareerChangeType,
   CareerHistoryEntry,
+  DailyAttendanceRecord,
   Department,
   Employee,
   EmploymentStatus,
+  MonthlyAttendanceSummary,
+  OnboardingRecord,
   PerformanceReview,
   PerformanceReviewCycle,
   PerformanceReviewResult,
   RoleCode,
+  WorkItem,
 } from '@/mock/types';
 import { Badge, type BadgeVariant } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -74,7 +83,19 @@ import { Select } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 
-type PerformanceTabKey = 'reviews' | 'career' | 'burnout';
+const SalaryReview6mPanel = dynamic(
+  () =>
+    import('@/components/modules/performance/salary-review-6m-panel').then(
+      (m) => m.SalaryReview6mPanel
+    ),
+  {
+    loading: () => (
+      <div className="h-[18rem] w-[100%] animate-pulse rounded-xl border-[1px] border-[#C6D9D3] bg-[#F2F7F5] dark:border-zinc-800 dark:bg-zinc-900/50" />
+    ),
+  }
+);
+
+type PerformanceTabKey = 'reviews' | 'salary-review-6m' | 'career' | 'burnout';
 type CycleFilterKey = 'ALL' | PerformanceReviewCycle;
 type DecisionModalChangeType =
   | 'PROMOTION'
@@ -289,6 +310,10 @@ export function PerformanceView() {
   const [reviews, setReviews] = useState<PerformanceReview[]>([]);
   const [careerHistories, setCareerHistories] = useState<CareerHistoryEntry[]>([]);
   const [burnoutAlerts, setBurnoutAlerts] = useState<BurnoutTurnoverAlert[]>([]);
+  const [monthlyAttendances, setMonthlyAttendances] = useState<MonthlyAttendanceSummary[]>([]);
+  const [dailyAttendances, setDailyAttendances] = useState<DailyAttendanceRecord[]>([]);
+  const [onboardingRecords, setOnboardingRecords] = useState<OnboardingRecord[]>([]);
+  const [workItems, setWorkItems] = useState<WorkItem[]>([]);
 
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -350,6 +375,10 @@ export function PerformanceView() {
     setDepartments(getRuntimeDepartments());
     setReviews(getPerformanceReviews());
     setCareerHistories(getCareerHistories());
+    setMonthlyAttendances(getMonthlyAttendances('2026-11'));
+    setDailyAttendances(getDailyAttendances('2026-11'));
+    setOnboardingRecords(getOnboardingRecords());
+    setWorkItems(getWorkItems());
   }, []);
 
   const loadData = useCallback(
@@ -1181,6 +1210,7 @@ export function PerformanceView() {
       employee?: Employee;
       review?: PerformanceReview;
       defaultChangeType?: DecisionModalChangeType;
+      suggestedSalaryVnd?: number;
       customReason?: string;
     }) => {
       const candidates = employees.filter(
@@ -1202,10 +1232,12 @@ export function PerformanceView() {
         setDecNewPositionName(targetEmp.position_name);
 
         const suggestedSalary =
-          prefill?.review?.suggested_salary_vnd &&
-          prefill.review.suggested_salary_vnd > targetEmp.base_salary_vnd
-            ? prefill.review.suggested_salary_vnd
-            : Math.round((targetEmp.base_salary_vnd * 1.15) / 100000) * 100000;
+          prefill?.suggestedSalaryVnd && prefill.suggestedSalaryVnd > 0
+            ? prefill.suggestedSalaryVnd
+            : prefill?.review?.suggested_salary_vnd &&
+                prefill.review.suggested_salary_vnd > targetEmp.base_salary_vnd
+              ? prefill.review.suggested_salary_vnd
+              : Math.round((targetEmp.base_salary_vnd * 1.15) / 100000) * 100000;
 
         setDecNewSalaryVnd(String(suggestedSalary));
         setDecNewRoleCode(
@@ -2470,6 +2502,10 @@ export function PerformanceView() {
             <ClipboardCheck className="h-3.5 w-3.5" strokeWidth={1.5} />
             Đánh giá định kỳ ({roleScopedReviews.length})
           </TabsTrigger>
+          <TabsTrigger value="salary-review-6m" className="gap-1.5 px-3.5 py-1.5">
+            <TrendingUp className="h-3.5 w-3.5" strokeWidth={1.5} />
+            Thẩm định 6 tháng ({evaluableEmployees.length})
+          </TabsTrigger>
           <TabsTrigger value="career" className="gap-1.5 px-3.5 py-1.5">
             <History className="h-3.5 w-3.5" strokeWidth={1.5} />
             Lịch sử công tác &amp; Thăng tiến ({roleScopedCareerHistories.length})
@@ -2893,6 +2929,22 @@ export function PerformanceView() {
               )}
             </CardContent>
           </Card>
+        </TabsContent>
+
+        <TabsContent value="salary-review-6m" className="space-y-5">
+          <SalaryReview6mPanel
+            role={role}
+            actorEmployee={actorEmployee}
+            employees={evaluableEmployees}
+            positions={MOCK_POSITIONS}
+            monthlyAttendances={monthlyAttendances}
+            dailyAttendances={dailyAttendances}
+            onboardingRecords={onboardingRecords}
+            workItems={workItems}
+            performanceReviews={roleScopedReviews}
+            canManageCareerDecisions={canManageCareerDecisions}
+            onApplyProposal={(proposal) => openDecisionModal(proposal)}
+          />
         </TabsContent>
 
         {/* ==================================================================== */}

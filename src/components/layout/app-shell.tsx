@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import dynamic from "next/dynamic";
 import {
   Inbox,
   AlertTriangle,
@@ -11,7 +12,14 @@ import { useApp } from "@/context/app-context";
 import { Sidebar, NAV_ITEMS } from "@/components/layout/sidebar";
 import { Header } from "@/components/layout/header";
 import { Skeleton } from "@/components/ui/skeleton";
-import { AiCopilotWidget } from "@/components/copilot/ai-copilot-widget";
+
+const AiCopilotWidget = dynamic(
+  () =>
+    import("@/components/copilot/ai-copilot-widget").then(
+      (m) => m.AiCopilotWidget
+    ),
+  { ssr: false }
+);
 
 interface AppShellProps {
   children: React.ReactNode;

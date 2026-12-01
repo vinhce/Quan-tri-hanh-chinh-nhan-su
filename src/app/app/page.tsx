@@ -12,7 +12,6 @@ import {
   NAV_ITEMS,
   canRoleAccessNav,
 } from '@/components/layout/sidebar';
-import { DashboardView } from '@/components/modules/dashboard-view';
 import { Button } from '@/components/ui/button';
 
 function ModuleLoadingFallback() {
@@ -29,53 +28,57 @@ function ModuleLoadingFallback() {
   );
 }
 
+const DashboardView = dynamic(
+  () => import('@/components/modules/dashboard-view').then((m) => m.DashboardView),
+  { ssr: false, loading: () => <ModuleLoadingFallback /> }
+);
 const CoreHrView = dynamic(
   () => import('@/components/modules/core-hr-view').then((m) => m.CoreHrView),
-  { loading: () => <ModuleLoadingFallback /> }
+  { ssr: false, loading: () => <ModuleLoadingFallback /> }
 );
 const AtsView = dynamic(
   () => import('@/components/modules/ats-view').then((m) => m.AtsView),
-  { loading: () => <ModuleLoadingFallback /> }
+  { ssr: false, loading: () => <ModuleLoadingFallback /> }
 );
 const OnboardingView = dynamic(
   () => import('@/components/modules/onboarding-view').then((m) => m.OnboardingView),
-  { loading: () => <ModuleLoadingFallback /> }
+  { ssr: false, loading: () => <ModuleLoadingFallback /> }
 );
 const OffboardingView = dynamic(
   () => import('@/components/modules/offboarding-view').then((m) => m.OffboardingView),
-  { loading: () => <ModuleLoadingFallback /> }
+  { ssr: false, loading: () => <ModuleLoadingFallback /> }
 );
 const AttendanceView = dynamic(
   () => import('@/components/modules/attendance-view').then((m) => m.AttendanceView),
-  { loading: () => <ModuleLoadingFallback /> }
+  { ssr: false, loading: () => <ModuleLoadingFallback /> }
 );
 const RequestsView = dynamic(
   () => import('@/components/modules/requests-view').then((m) => m.RequestsView),
-  { loading: () => <ModuleLoadingFallback /> }
+  { ssr: false, loading: () => <ModuleLoadingFallback /> }
 );
 const PayrollView = dynamic(
   () => import('@/components/modules/payroll-view').then((m) => m.PayrollView),
-  { loading: () => <ModuleLoadingFallback /> }
+  { ssr: false, loading: () => <ModuleLoadingFallback /> }
 );
 const PayslipSelfView = dynamic(
   () => import('@/components/modules/payslip-self-view').then((m) => m.PayslipSelfView),
-  { loading: () => <ModuleLoadingFallback /> }
+  { ssr: false, loading: () => <ModuleLoadingFallback /> }
 );
 const PerformanceView = dynamic(
   () => import('@/components/modules/performance-view').then((m) => m.PerformanceView),
-  { loading: () => <ModuleLoadingFallback /> }
+  { ssr: false, loading: () => <ModuleLoadingFallback /> }
 );
 const AdminRolesView = dynamic(
   () => import('@/components/modules/admin-roles-view').then((m) => m.AdminRolesView),
-  { loading: () => <ModuleLoadingFallback /> }
+  { ssr: false, loading: () => <ModuleLoadingFallback /> }
 );
 const AdminSettingsView = dynamic(
   () => import('@/components/modules/admin-settings-view').then((m) => m.AdminSettingsView),
-  { loading: () => <ModuleLoadingFallback /> }
+  { ssr: false, loading: () => <ModuleLoadingFallback /> }
 );
 const AdminAuditView = dynamic(
   () => import('@/components/modules/admin-audit-view').then((m) => m.AdminAuditView),
-  { loading: () => <ModuleLoadingFallback /> }
+  { ssr: false, loading: () => <ModuleLoadingFallback /> }
 );
 
 function InternalAppContent() {
